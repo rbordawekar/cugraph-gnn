@@ -12,6 +12,8 @@ from typing import NamedTuple, Tuple
 import cudf
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pylibcudf as plc
+import rmm
 import torch
 
 from cugraph_pyg.tensor import DistTensor
@@ -28,6 +30,14 @@ SCADA_COOPERATIVE_ROW_BYTES = frozenset((512, 1024, 2048, 4096))
 SCADA_COOPERATIVE_DTYPES = frozenset(
     (torch.int32, torch.int64, torch.float32, torch.float64)
 )
+_PARQUET_COLUMN_TYPES = {
+    torch.int8: plc.TypeId.INT8,
+    torch.int16: plc.TypeId.INT16,
+    torch.int32: plc.TypeId.INT32,
+    torch.int64: plc.TypeId.INT64,
+    torch.float32: plc.TypeId.FLOAT32,
+    torch.float64: plc.TypeId.FLOAT64,
+}
 
 
 def get_wholememory_location(feature_storage_location):
@@ -114,7 +124,7 @@ def _rank_shard_slice(item_count, rank, world_size):
     return start, stop
 
 
-def _read_feature_shard(filename):
+def _read_feature_shard_with_cudf(filename):
     # cuDF and DLPack keep the decoded shard in the configured RMM resource.
     frame = cudf.read_parquet(filename)
     values = torch.utils.dlpack.from_dlpack(frame.to_dlpack())
@@ -124,6 +134,40 @@ def _read_feature_shard(filename):
     # cuDF exports multi-column frames in column-major order, while
     # WholeMemory requires the innermost tensor stride to be one.
     return values.contiguous()
+
+
+def _read_feature_shard(filename, dtype, memory_resource):
+    """Decode one shard and copy its columns directly into row-major order."""
+    if memory_resource is None:
+        return _read_feature_shard_with_cudf(filename)
+
+    stream = torch.cuda.current_stream()
+    options = plc.io.parquet.ParquetReaderOptions.builder(
+        plc.io.SourceInfo([filename])
+    ).build()
+    table = plc.io.parquet.read_parquet(
+        options, stream=rmm.pylibrmm.stream.Stream(stream), mr=memory_resource
+    ).tbl
+    columns = table.columns()
+    num_rows = table.num_rows()
+    if not columns:
+        raise ValueError(f"Parquet feature shard {filename} has no columns")
+
+    views = []
+    for column in columns:
+        if column.type().id() != _PARQUET_COLUMN_TYPES[dtype]:
+            raise ValueError(f"Unexpected feature column dtype in {filename}")
+        if column.null_count() != 0:
+            raise ValueError(f"Null feature values in {filename}")
+        raw = torch.as_tensor(column.data(), device=stream.device)
+        offset = column.offset()
+        views.append(raw.view(dtype)[offset : offset + num_rows])
+
+    values = torch.empty((num_rows, len(columns)), dtype=dtype, device=stream.device)
+    torch.stack(views, dim=1, out=values)
+    # The column views borrow device buffers from the decoded table.
+    stream.synchronize()
+    return values
 
 
 def load_feature_tensor(
@@ -201,59 +245,70 @@ def load_feature_tensor(
         (0, feature_dim), dtype=metadata.dtype, device="cuda"
     )
     empty_indices = torch.empty(0, dtype=torch.int64, device="cuda")
+    # Keep Parquet scratch allocations in device memory and release the
+    # decoder's pool when this feature component has been loaded.
+    decode_memory = (
+        rmm.mr.CudaAsyncMemoryResource()
+        if metadata.dtype in _PARQUET_COLUMN_TYPES
+        else None
+    )
 
-    # Only the owner rank reads a shard, but every rank must enter each
-    # distributed scatter because the operation is collective.
+    # Every rank computes the same scatter count from the shared shard metadata.
+    shards_by_rank = []
     for owner_rank in range(world_size):
-        start, stop = _rank_shard_slice(
-            len(metadata.shards), owner_rank, world_size
+        start, stop = _rank_shard_slice(len(metadata.shards), owner_rank, world_size)
+        shards_by_rank.append(
+            [shard for shard in metadata.shards[start:stop] if shard[2] > 0]
         )
-        for filename, row_offset, row_count in metadata.shards[start:stop]:
-            if row_count == 0:
-                continue
-            if rank == owner_rank:
-                with component_range("PY_feature_population_parquet_read_prepare"):
-                    with timing.measure_wall("owner_parquet_read_prepare"):
-                        values = _read_feature_shard(filename)
-                expected_shape = (row_count, feature_dim)
-                if values.shape != expected_shape:
-                    raise ValueError(
-                        f"Feature shard {filename} has shape {values.shape}, "
-                        f"expected {expected_shape}"
+    own_shards = shards_by_rank[rank]
+    for step in range(max(map(len, shards_by_rank))):
+        owns_shard = step < len(own_shards)
+        if owns_shard:
+            filename, row_offset, row_count = own_shards[step]
+            with component_range("PY_feature_population_parquet_read_prepare"):
+                with timing.measure_wall("owner_parquet_read_prepare"):
+                    values = _read_feature_shard(
+                        filename, metadata.dtype, decode_memory
                     )
-                if values.dtype != metadata.dtype:
-                    raise ValueError(
-                        f"Feature shard {filename} has dtype {values.dtype}, "
-                        f"expected {metadata.dtype}"
+            expected_shape = (row_count, feature_dim)
+            if values.shape != expected_shape:
+                raise ValueError(
+                    f"Feature shard {filename} has shape {values.shape}, "
+                    f"expected {expected_shape}"
+                )
+            if values.dtype != metadata.dtype:
+                raise ValueError(
+                    f"Feature shard {filename} has dtype {values.dtype}, "
+                    f"expected {metadata.dtype}"
+                )
+            with component_range("PY_feature_population_index_create"):
+                with timing.measure_wall("owner_index_create"):
+                    indices = torch.arange(
+                        row_offset,
+                        row_offset + row_count,
+                        dtype=torch.int64,
+                        device="cuda",
                     )
-                with component_range("PY_feature_population_index_create"):
-                    with timing.measure_wall("owner_index_create"):
-                        indices = torch.arange(
-                            row_offset,
-                            row_offset + row_count,
-                            dtype=torch.int64,
-                            device="cuda",
-                        )
-                loaded_shards += 1
-                loaded_bytes += values.numel() * values.element_size()
-            else:
-                values = empty_values
-                indices = empty_indices
+            loaded_shards += 1
+            loaded_bytes += values.numel() * values.element_size()
+        else:
+            values = empty_values
+            indices = empty_indices
 
-            with component_range("PY_feature_population_scatter_submit"):
-                with timing.measure_wall("distributed_scatter_submit"):
-                    tensor[indices] = values
-            # Scatter is asynchronous; finish consuming the RMM allocation
-            # before freeing it and decoding the next shard.
-            with component_range("PY_feature_population_scatter_wait"):
-                with timing.measure_wall("distributed_scatter_wait"):
-                    torch.cuda.current_stream().synchronize()
-            if rank == owner_rank:
-                with component_range("PY_feature_population_owner_cleanup"):
-                    with timing.measure_wall("owner_cleanup"):
-                        del indices
-                        del values
-                        gc.collect()
+        with component_range("PY_feature_population_scatter_submit"):
+            with timing.measure_wall("distributed_scatter_submit"):
+                tensor[indices] = values
+        # Scatter is asynchronous; finish consuming the RMM allocation
+        # before freeing it and decoding the next shard.
+        with component_range("PY_feature_population_scatter_wait"):
+            with timing.measure_wall("distributed_scatter_wait"):
+                torch.cuda.current_stream().synchronize()
+        if owns_shard:
+            with component_range("PY_feature_population_owner_cleanup"):
+                with timing.measure_wall("owner_cleanup"):
+                    del indices
+                    # Refcounting frees the decoded shard; no gc needed.
+                    del values
 
     # FeatureStore recognizes DistTensor and retains this object by reference.
     with component_range("PY_feature_population_store_register"):

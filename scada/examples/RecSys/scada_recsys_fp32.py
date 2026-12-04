@@ -808,6 +808,18 @@ def link_prediction_loss(z_src, z_dst, edge_index, num_negative_samples=1):
     return (pos_loss + neg_loss) / 2
 
 
+def num_seed_nodes(node_store):
+    """Number of seed rows at the front of a sampled node store.
+
+    The sampler deduplicates repeated seed IDs, so the seeds occupy the first
+    num_sampled_nodes[0] rows of n_id/z, which can be fewer than batch_size
+    (the number of requested seeds). Rows past that are sampled neighbors.
+    """
+    if "num_sampled_nodes" in node_store:
+        return int(node_store.num_sampled_nodes[0])
+    return node_store.batch_size
+
+
 def symmetric_contrastive_loss(z1, z2, seed_ids1, seed_ids2, temperature):
     """Match seed products across views, excluding duplicate IDs as negatives."""
     if temperature <= 0:
@@ -944,8 +956,8 @@ def train(model, train_loader, val_loader, optimizer, temperature=0.1,
 
             # # Get embeddings for seed nodes only
             with training_cuda_timing.measure("stage2_seed_slice"):
-                batch_size1 = batch1['product'].batch_size
-                batch_size2 = batch2['product'].batch_size
+                batch_size1 = num_seed_nodes(batch1['product'])
+                batch_size2 = num_seed_nodes(batch2['product'])
 
                 z1_seed = z1[:batch_size1]
                 z2_seed = z2[:batch_size2]
@@ -1208,8 +1220,8 @@ def validate(
                 )
 
                 # Get seed node embeddings
-                batch_size1 = batch1['product'].batch_size
-                batch_size2 = batch2['product'].batch_size
+                batch_size1 = num_seed_nodes(batch1['product'])
+                batch_size2 = num_seed_nodes(batch2['product'])
 
                 z1_seed = z1[:batch_size1]
                 z2_seed = z2[:batch_size2]
@@ -1357,6 +1369,17 @@ if __name__ == "__main__":
         help="Neighbors sampled at each GNN hop (default: 16 16)",
     )
 
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help=(
+            "Seed Python and PyTorch RNGs (offset by rank) for reproducible "
+            "data selection, model init, dropout and sampler seeding "
+            "(default: unseeded)"
+        ),
+    )
+
     args = parser.parse_args()
     if args.temp <= 0:
         parser.error("--temp must be positive")
@@ -1384,6 +1407,12 @@ if __name__ == "__main__":
     global_rank = torch.distributed.get_rank()
     print(f"Get Torch Dist Cluster inf world_size {world_size}, global_rank {global_rank}, local_rank {local_rank}")
 
+    if args.seed is not None:
+        # Per-rank streams; rank 0's torch RNG also drives the cuGraph
+        # sampler seed (cugraph_pyg generate_seed broadcasts it).
+        random.seed(args.seed + global_rank)
+        torch.manual_seed(args.seed + global_rank)
+        print(f"[rank={global_rank}] RNG seed {args.seed + global_rank}")
 
     # Create the uid needed for cuGraph comms
     if global_rank == 0:
@@ -1469,18 +1498,22 @@ if __name__ == "__main__":
         #----------------------------------------------------------
         # Phase 1
         start_event.record()
-        (
-            eli_train,
-            eli_test,
-            feature_store,
-            graph_store,
-            metadata,
-            feature_dims,
-        ) = load_graph_data(
-            dataset_path,
-            args.feature_storage_location,
-            args.scada_access_mode,
-        )
+        load_pool = torch.cuda.MemPool(rmm_torch_allocator.allocator())
+        with torch.cuda.use_mem_pool(load_pool):
+            (
+                eli_train,
+                eli_test,
+                feature_store,
+                graph_store,
+                metadata,
+                feature_dims,
+            ) = load_graph_data(
+                dataset_path,
+                args.feature_storage_location,
+                args.scada_access_mode,
+            )
+            torch.cuda.synchronize()
+        del load_pool
         end_event.record()
         torch.cuda.synchronize()
 

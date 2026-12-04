@@ -333,7 +333,7 @@ whether the container is running or stopped.
 Run inside the **container**:
 
 ```bash
-cd /workspace/examples/RecSys
+cd /workspace/scada/examples/RecSys
 
 python - <<'PY'
 import torch
@@ -355,24 +355,12 @@ test -f /opt/scada-observability/run_observability.py
 test -f /opt/scada-observability/scada_profiler_client.py
 ```
 
-Expected application data layout:
-
-```text
-WORKSPACE/
-  dataset/
-    metadata.json
-    train_edges/*.parquet
-    test_edges/*.parquet
-    customer_features/*.parquet
-    product_features/*.parquet
-```
-
 ## Step 6: Generate the 1024-dimensional dataset
 
 Run inside the **container**:
 
 ```bash
-cd /workspace/examples/RecSys
+cd /workspace/scada/examples/RecSys
 
 case "$(uname -m)" in
   aarch64|arm64) SYSTEM_LIB_DIR=/usr/lib/aarch64-linux-gnu ;;
@@ -433,12 +421,21 @@ for scale experiments, but keep both feature dimensions at 1024.
 Note: For examples listed in this README, users can change the number of GPUs being used by assigning CUDA_VISIBLE_DEVICES to the selected host GPU IDs
 and then setting the --nproc-per-node to the number of selected GPUs, using one process per GPU. Currently, all applications run only on one node (--nnodes=1). For example, when using only two GPUs: 0 and 2: set CUDA_VISIBLE_DEVICES=0,2; --nproc-per-node=2; and --nnodes=1.
 
-## Step 7: Run SCADA RecSys Example 
+## Step 7: Run SCADA RecSys Example
+
+Pass `--seed <integer>` to `scada_recsys_fp32.py` to make runs easier to
+compare. The seed controls random choices such as training and validation edge
+selection, model initialization, and neighbor sampling. For benchmarks, use the
+same dataset, seed, GPU count, and run settings. Some GPU sampling operations
+can still vary slightly between runs.
+
+The examples use `--seed 0`. Omit the flag for an unseeded application run. The
+`--seed` in Step 6 controls synthetic dataset generation separately.
 
 Run inside the **container**:
 
 ```bash
-cd /workspace/examples/RecSys
+cd /workspace/scada/examples/RecSys
 
 case "$(uname -m)" in
   aarch64|arm64) SYSTEM_LIB_DIR=/usr/lib/aarch64-linux-gnu ;;
@@ -472,6 +469,7 @@ torchrun \
     --no-round-robin-load \
     --feature-storage-location nvme \
     --scada-access-mode group \
+    --seed 0 \
   2>&1 | tee "${RUN_DIR}/launcher.log"
 ```
 
@@ -486,7 +484,7 @@ Result:
 Run inside the **container**:
 
 ```bash
-cd /workspace/examples/RecSys
+cd /workspace/scada/examples/RecSys
 
 case "$(uname -m)" in
   aarch64|arm64)
@@ -524,6 +522,7 @@ env -u LD_PRELOAD \
       --no-round-robin-load \
       --feature-storage-location nvme \
       --scada-access-mode group \
+      --seed 0 \
   2>&1 | tee "${RUN_DIR}/launcher.log"
 ```
 
@@ -545,7 +544,7 @@ find "${RUN_DIR}" -maxdepth 3 -type f -print | sort
 Run inside the **container**:
 
 ```bash
-cd /workspace/examples/RecSys
+cd /workspace/scada/examples/RecSys
 
 case "$(uname -m)" in
   aarch64|arm64) SYSTEM_LIB_DIR=/usr/lib/aarch64-linux-gnu ;;
@@ -574,6 +573,7 @@ torchrun \
     --nchannels 128 \
     --no-round-robin-load \
     --feature-storage-location unified \
+    --seed 0 \
   2>&1 | tee "${RUN_DIR}/launcher.log"
 ```
 
@@ -589,8 +589,8 @@ The repository is mounted at `/workspace`. Edit these files on the host and
 rerun immediately:
 
 ```text
-examples/RecSys/scada_recsys_fp32.py
-examples/RecSys/performance_timing.py
+scada/examples/RecSys/scada_recsys_fp32.py
+scada/examples/RecSys/performance_timing.py
 ```
 
 No recompilation is needed for Python-only changes.
