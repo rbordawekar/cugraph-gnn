@@ -43,6 +43,16 @@ struct wholememory_nvshmem_ref_t {
   bool same_chunk;
 };
 
+/* SCADA */
+struct wholememory_span_ref_t {
+  void* span_pointer;
+  size_t ele_offset;
+  wholememory_dtype_t dtype;
+  void* portal_pointer;
+  unsigned sid;
+};
+
+
 #ifdef __cplusplus
 }
 #endif
