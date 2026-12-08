@@ -1,58 +1,4 @@
-# SCADA cuGraph-GNN recommendation system (RecSys) application evaluation runbook
-
-Follow these steps in order. Commands labeled **host** run on the host.
-Commands labeled **container** run inside the retained development container.
-
-The workload compares:
-
-- SCADA-backed NVMe feature storage using the cooperative group API
-- WholeMemory unified/managed-memory feature storage
-
-The evaluated data has **1024 `float32` features** for every customer and
-product:
-
-```text
-1024 dimensions x 4 bytes = 4096 bytes per feature row
-```
-
-Keep both feature dimensions at 1024 when reproducing the evaluation.
-
-## Step 1: Set host paths and extract the release
-
-Run on the **host**. Set `RELEASE_TARBALL` and
-`SCADA_OBSERVABILITY_HOST` for the delivered packages. Set `DATA_HOST` when
-launching the container in Step 4.
-
-```bash
-export RELEASE_TARBALL=/path/to/scada-cugraph-gnn.tar.gz
-export REPO_HOST=/opt/scada-cugraph-gnn
-export CONTAINER_NAME=dev_scada_cugraph_gnn
-export SCADA_OBSERVABILITY_HOST=/path/to/scada-observability
-
-sudo mkdir -p "${REPO_HOST}"
-sudo tar -xzf "${RELEASE_TARBALL}" \
-  -C "${REPO_HOST}" \
-  --strip-components=1
-sudo chown -R "$(id -u):$(id -g)" "${REPO_HOST}"
-
-test -f "${REPO_HOST}/dependencies.yaml"
-test -f "${REPO_HOST}/scada/scripts/run_rapids_ci_arm64.sh"
-```
-
-The command assumes the tarball has one top-level directory. Check first if
-needed:
-
-```bash
-tar -tzf "${RELEASE_TARBALL}" | less
-```
-
-If files are stored directly at the tarball root, extract without
-`--strip-components=1`.
-
-Do not move `${REPO_HOST}` after launching the container. Docker retains this
-host path as the `/workspace` bind mount.
-
-## Step 2: Prepare the SCADA host
+## Step 1: Prepare the SCADA host
 
 The authoritative instructions are shipped with the SCADA package:
 
@@ -63,7 +9,7 @@ The authoritative instructions are shipped with the SCADA package:
 Complete the applicable SCADA package instructions before launching the
 container. This runbook assumes the **Kernel UNVMe** backend.
 
-### 2.1 System prerequisites
+### 1.1 System prerequisites
 
 Required:
 
@@ -94,7 +40,7 @@ docker info
 > **Warning:** Binding an OS, boot, mounted, or data-bearing NVMe device to
 > Kernel UNVMe can cause data loss, corruption, or an unbootable host.
 
-### 2.2 Tested configurations
+### 1.2 Tested configurations
 
 Consult the delivered SCADA package document for the release-specific QA
 matrix. The SCADA 0.6 guide lists:
@@ -107,7 +53,7 @@ The documented matrix uses Ubuntu 24.04, kernel 6.8, CUDA 13.4, and NVIDIA
 615 open drivers. The package document remains authoritative for the exact
 GB200 or x86 host being configured.
 
-### 2.3 Install system dependencies
+### 1.3 Install system dependencies
 
 Run on the **host**:
 
@@ -129,7 +75,7 @@ export PATH="${PATH}:/usr/local/cuda/bin"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:/usr/local/cuda/lib64"
 ```
 
-### 2.4 Kernel UNVMe runtime install
+### 1.4 Kernel UNVMe runtime install
 
 Go to the directory containing the SCADA `.deb` files:
 
@@ -158,7 +104,7 @@ Do **not** install Storage Lender packages for this evaluation. Do not mix
 packages from different SCADA releases. This runbook uses the Kernel UNVMe
 backend only.
 
-### 2.5 Dependencies
+### 1.5 Dependencies
 
 Confirm the tools package dependencies:
 
@@ -174,7 +120,7 @@ sudo apt install --no-install-recommends \
   python3-pynvml
 ```
 
-### 2.6 Configure and start SCADA with `scadactl`
+### 1.6 Configure and start SCADA with `scadactl`
 
 Run on the **host**:
 
@@ -202,7 +148,7 @@ If setup is unhealthy:
 scadactl doctor --logs
 ```
 
-### 2.7 Run the client as an unprivileged user
+### 1.7 Run the client as an unprivileged user
 
 Create a client-access group and add the application user:
 
@@ -226,6 +172,49 @@ sudo scada-swap-domain --group scada-users <device>...
 
 For `scadactl`-managed domains, configure the equivalent group as described in
 the delivered SCADA package documentation.
+
+## Step 2: Set host paths and extract the scada-cugraph-gnn release
+
+### 2.1 SCADA package dependencies
+
+Following SCADA packages, scada-swap-client-dev and scada-swap-common-dev, must be installed
+prior to installing the scada-cugraph-gnn package.
+
+### 2.2 Installing scada-cugraph-gnn
+  
+Run on the **host**. Set `RELEASE_TARBALL` and
+`SCADA_OBSERVABILITY_HOST` for the delivered packages. Set `DATA_HOST` when
+launching the container in Step 4.
+
+```bash
+export RELEASE_TARBALL=/path/to/scada-cugraph-gnn.tar.gz
+export REPO_HOST=/opt/scada-cugraph-gnn
+export CONTAINER_NAME=dev_scada_cugraph_gnn
+export SCADA_OBSERVABILITY_HOST=/path/to/scada-observability
+
+sudo mkdir -p "${REPO_HOST}"
+sudo tar -xzf "${RELEASE_TARBALL}" \
+  -C "${REPO_HOST}" \
+  --strip-components=1
+sudo chown -R "$(id -u):$(id -g)" "${REPO_HOST}" 
+
+test -f "${REPO_HOST}/dependencies.yaml"
+test -f "${REPO_HOST}/scada/scripts/run_rapids_ci_arm64.sh" 
+```
+
+The command assumes the tarball has one top-level directory. Check first if
+needed:
+
+```bash
+tar -tzf "${RELEASE_TARBALL}" | less
+``` 
+  
+If files are stored directly at the tarball root, extract without
+`--strip-components=1`.
+
+Do not move `${REPO_HOST}` after launching the container. Docker retains this
+host path as the `/workspace` bind mount.
+
 
 ## Step 3: Verify SCADA and MPS services
 
@@ -354,7 +343,6 @@ test -d /var/run/scada
 test -f /opt/scada-observability/run_observability.py
 test -f /opt/scada-observability/scada_profiler_client.py
 ```
-
 ## Step 6: Generate the 1024-dimensional dataset
 
 Run inside the **container**:
@@ -370,12 +358,13 @@ esac
 
 export WORKSPACE=/datasets/demo_1024
 export NUM_GPUS=4
+export CUDA_DEVICES=0,1,2,3
 export NUM_SHARDS=16
 
 env -u LD_PRELOAD \
   LD_LIBRARY_PATH="${SYSTEM_LIB_DIR}:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64" \
   CUDA_MPS_PIPE_DIRECTORY=/mps \
-  CUDA_VISIBLE_DEVICES=0,1,2,3 \
+  CUDA_VISIBLE_DEVICES=${CUDA_DEVICES} \
 torchrun \
   --standalone \
   --nnodes=1 \
@@ -421,16 +410,7 @@ for scale experiments, but keep both feature dimensions at 1024.
 Note: For examples listed in this README, users can change the number of GPUs being used by assigning CUDA_VISIBLE_DEVICES to the selected host GPU IDs
 and then setting the --nproc-per-node to the number of selected GPUs, using one process per GPU. Currently, all applications run only on one node (--nnodes=1). For example, when using only two GPUs: 0 and 2: set CUDA_VISIBLE_DEVICES=0,2; --nproc-per-node=2; and --nnodes=1.
 
-## Step 7: Run SCADA RecSys Example
-
-Pass `--seed <integer>` to `scada_recsys_fp32.py` to make runs easier to
-compare. The seed controls random choices such as training and validation edge
-selection, model initialization, and neighbor sampling. For benchmarks, use the
-same dataset, seed, GPU count, and run settings. Some GPU sampling operations
-can still vary slightly between runs.
-
-The examples use `--seed 0`. Omit the flag for an unseeded application run. The
-`--seed` in Step 6 controls synthetic dataset generation separately.
+## Step 7: Run SCADA RecSys Example 
 
 Run inside the **container**:
 
@@ -444,13 +424,15 @@ case "$(uname -m)" in
 esac
 
 export WORKSPACE=/datasets/demo_1024
+export NUM_GPUS=4
+export CUDA_DEVICES=0,1,2,3
 export RUN_DIR=/datasets/results/scada_group_1024_plain
 mkdir -p "${RUN_DIR}"
 
 env -u LD_PRELOAD \
 LD_LIBRARY_PATH="${SYSTEM_LIB_DIR}:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64" \
 CUDA_MPS_PIPE_DIRECTORY=/mps \
-CUDA_VISIBLE_DEVICES=0,1,2,3 \
+CUDA_VISIBLE_DEVICES=${CUDA_DEVICES} \
 WHOLEGRAPH_SCADA_GROUP_GATHER_MODE=auto \
 WHOLEGRAPH_SCADA_GROUP_BLOCK_SIZE=1024 \
 WHOLEGRAPH_SCADA_GROUP_GRID_MODE=all \
@@ -458,7 +440,7 @@ WHOLEGRAPH_SCADA_GROUP_TILE_SIZE=4 \
 torchrun \
   --standalone \
   --nnodes=1 \
-  --nproc-per-node=4 \
+  --nproc-per-node="${NUM_GPUS}" \
   scada_recsys_fp32.py \
     --dataset "${WORKSPACE}" \
     --epochs 1 \
@@ -469,7 +451,6 @@ torchrun \
     --no-round-robin-load \
     --feature-storage-location nvme \
     --scada-access-mode group \
-    --seed 0 \
   2>&1 | tee "${RUN_DIR}/launcher.log"
 ```
 
@@ -500,17 +481,19 @@ case "$(uname -m)" in
 esac
 
 export WORKSPACE=/datasets/demo_1024
+export NUM_GPUS=4
+export CUDA_DEVICES=0,1,2,3
 export RUN_DIR=/datasets/results/scada_group_1024_mps
 mkdir -p "${RUN_DIR}" 
 
 env -u LD_PRELOAD \
   LD_LIBRARY_PATH="${SYSTEM_LIB_DIR}:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64" \
   CUDA_MPS_PIPE_DIRECTORY=/mps \
-  CUDA_VISIBLE_DEVICES=0,1,2,3 \
+  CUDA_VISIBLE_DEVICES=${CUDA_DEVICES} \
   PYTHONUNBUFFERED=1 \
   torchrun \
     --nnodes=1 \
-    --nproc-per-node=4 \
+    --nproc-per-node=${NUM_GPUS} \
     --master_port=29555 \
     scada_recsys_fp32.py \
       --dataset "${WORKSPACE}" \
@@ -522,7 +505,6 @@ env -u LD_PRELOAD \
       --no-round-robin-load \
       --feature-storage-location nvme \
       --scada-access-mode group \
-      --seed 0 \
   2>&1 | tee "${RUN_DIR}/launcher.log"
 ```
 
@@ -553,17 +535,19 @@ case "$(uname -m)" in
 esac
 
 export WORKSPACE=/datasets/demo_1024
+export NUM_GPUS=4
+export CUDA_DEVICES=0,1,2,3
 export RUN_DIR=/datasets/results/unified_1024_plain
 mkdir -p "${RUN_DIR}"
 
 env -u LD_PRELOAD \
 LD_LIBRARY_PATH="${SYSTEM_LIB_DIR}:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64" \
 CUDA_MPS_PIPE_DIRECTORY=/mps \
-CUDA_VISIBLE_DEVICES=0,1,2,3 \
+CUDA_VISIBLE_DEVICES=${CUDA_DEVICES} \
 torchrun \
   --standalone \
   --nnodes=1 \
-  --nproc-per-node=4 \
+  --nproc-per-node=${NUM_GPUS} \
   scada_recsys_fp32.py \
     --dataset "${WORKSPACE}" \
     --epochs 1 \
@@ -573,7 +557,6 @@ torchrun \
     --nchannels 128 \
     --no-round-robin-load \
     --feature-storage-location unified \
-    --seed 0 \
   2>&1 | tee "${RUN_DIR}/launcher.log"
 ```
 
@@ -642,4 +625,5 @@ Inside the container:
 ```bash
 ls -la /mps
 ```
+
 
