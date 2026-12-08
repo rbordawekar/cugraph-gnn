@@ -261,15 +261,26 @@ target_include_directories(
 
 # ##################################################################################################
 # * link libraries -------------------------------------------------------------
+
+if(BUILD_WIH_SCADA)
 target_link_libraries(
   wholegraph
   PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
   PRIVATE NCCL::NCCL ${SCADA_SWAP_TARGET}
   PRIVATE NCCL::NCCL rmm::rmm
 )
+else()
+target_link_libraries(
+  wholegraph
+  PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
+  PRIVATE NCCL::NCCL rmm::rmm
+) 
+endif()
+
 
 # ##################################################################################################
 # * run-time (NVRTC) compilation of the SCADA kernels ---------------------------------------------
+if(BUILD_WITH_SCADA)
 if(WHOLEGRAPH_SCADA_NVRTC)
   if(NOT TARGET CUDA::nvrtc OR NOT TARGET CUDA::nvJitLink)
     message(FATAL_ERROR "WHOLEGRAPH_SCADA_NVRTC needs NVRTC and nvJitLink from the CUDA toolkit")
@@ -398,6 +409,7 @@ if(WHOLEGRAPH_SCADA_BUILD_NVRTC_TEST)
     SCADA_NVRTC_COOP_GATHER_TEST PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:--expt-extended-lambda>"
                                          "$<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>"
   )
+endif()
 endif()
 
 if(CUDAToolkit_VERSION VERSION_GREATER "12.3")

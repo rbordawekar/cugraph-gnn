@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "wholememory/tensor_description.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
