@@ -94,7 +94,6 @@ wholememory_error_code_t wholememory_gather_nccl_scada(wholememory_handle_t whol
                                   cudaMemcpyHostToDevice,
                                   stream));
     {
-      WM_NVTX_RANGE_SCOPE("WM_GATHER_SCADA_bucket_exchange_ids");
       WHOLEMEMORY_RETURN_ON_FAIL(bucket_and_exchange_ids_func(indices,
                                                               indice_desc,
                                                               host_recv_rank_id_count_ptr,
@@ -150,7 +149,6 @@ wholememory_error_code_t wholememory_gather_nccl_scada(wholememory_handle_t whol
 
 
       {
-        WM_NVTX_RANGE_SCOPE("WM_GATHER_SCADA_local_scada_gather");
         if(scada_dtype == SCADA_DT_UNKNOWN){
           WHOLEMEMORY_RETURN_ON_FAIL(scada_gather_func(span_ref,
                                                       wholememory_desc,
@@ -178,7 +176,6 @@ wholememory_error_code_t wholememory_gather_nccl_scada(wholememory_handle_t whol
     size_t embedding_size =
       wholememory_desc.sizes[1] * wholememory_dtype_get_element_size(output_desc.dtype);
     {
-      WM_NVTX_RANGE_SCOPE("WM_GATHER_SCADA_exchange_embeddings");
       WHOLEMEMORY_RETURN_ON_FAIL(exchange_embeddings_nccl_func(dev_local_gather_buffer_ptr,
                                                                host_recv_rank_id_count_ptr,
                                                                host_rank_id_count_ptr,
@@ -199,7 +196,6 @@ wholememory_error_code_t wholememory_gather_nccl_scada(wholememory_handle_t whol
     auto raw_indice_desc =
       wholememory_create_array_desc(total_need_indice_count, 0, WHOLEMEMORY_DT_INT64);
     {
-      WM_NVTX_RANGE_SCOPE("WM_GATHER_SCADA_local_reorder_scatter");
       WHOLEMEMORY_RETURN_ON_FAIL(scatter_func(dev_embedding_recv_buffer_ptr,
                                               local_recv_buffer_desc,
                                               dev_raw_indice_ptr,
