@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include "wholememory/tensor_description.h"
+#include "wholememory/tensor_description.h" /* SCADA */
 #include <stddef.h>
 
 #ifdef __cplusplus
