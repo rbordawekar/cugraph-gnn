@@ -1543,7 +1543,6 @@ void scada_gather_temp_func(wholememory_span_ref_t embedding_span_ref,
     WM_CUDA_CHECK(cudaEventRecord(events->start, stream));
   }
 #endif
-  WM_NVTX_RANGE_PUSH("WM_SCADA_KERNEL_gather_span_launch");
 #ifdef WHOLEGRAPH_SCADA_NVRTC
   launch_nvrtc_kernel(kernel_fn,
                       nvrtc_fn,
@@ -1566,7 +1565,6 @@ void scada_gather_temp_func(wholememory_span_ref_t embedding_span_ref,
                                                     static_cast<OutputT*>(output),
                                                     output_desc);
 #endif
-  WM_NVTX_RANGE_POP();
   WM_CUDA_CHECK(cudaGetLastError());
 #if WM_SCADA_OBSERVABILITY_ENABLED
   uint64_t rw_elements = static_cast<uint64_t>(indice_count) *
@@ -1932,7 +1930,6 @@ void scada_cooperative_gather_temp_func(wholememory_span_ref_t embedding_span_re
                                                     static_cast<OutputT*>(output),
                                                     output_desc);
 #endif
-  WM_NVTX_RANGE_POP();
   WM_CUDA_CHECK(cudaGetLastError());
 #if WM_SCADA_OBSERVABILITY_ENABLED
   uint64_t rw_elements = static_cast<uint64_t>(indice_count) *
@@ -2120,7 +2117,6 @@ void scada_scatter_temp_func(const void* input,
     WM_CUDA_CHECK(cudaEventRecord(events->start, stream));
   }
 #endif
-  WM_NVTX_RANGE_PUSH("WM_SCADA_KERNEL_scatter_span_launch");
 #ifdef WHOLEGRAPH_SCADA_NVRTC
   launch_nvrtc_kernel(kernel_fn,
                       nvrtc_fn,
@@ -2143,7 +2139,6 @@ void scada_scatter_temp_func(const void* input,
                                                     wholememory_span_ref.ele_offset,
                                                     embedding_desc);
 #endif
-  WM_NVTX_RANGE_POP();
   WM_CUDA_CHECK(cudaGetLastError());
 #if WM_SCADA_OBSERVABILITY_ENABLED
   uint64_t rw_elements = static_cast<uint64_t>(indice_count) *
@@ -2633,7 +2628,6 @@ void scada_cooperative_scatter_temp_func(
     embedding_span_ref.ele_offset,
     embedding_desc);
 #endif
-  WM_NVTX_RANGE_POP();
   WM_CUDA_CHECK(cudaGetLastError());
 #if WM_SCADA_OBSERVABILITY_ENABLED
   uint64_t rw_elements = static_cast<uint64_t>(indice_count) *
