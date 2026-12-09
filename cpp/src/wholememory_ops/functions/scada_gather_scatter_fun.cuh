@@ -1908,14 +1908,6 @@ void scada_cooperative_gather_temp_func(wholememory_span_ref_t embedding_span_re
     WM_CUDA_CHECK(cudaEventRecord(events->start, stream));
   }
 #endif
-#ifdef WHOLEGRAPH_ENABLE_NVTX
-  const char* gather_kernel_nvtx_range =
-    use_async_apply
-      ? "WM_SCADA_KERNEL_gather_group_async_launch"
-      : use_direct_vec_copy ? "WM_SCADA_KERNEL_gather_group_direct_launch"
-                            : "WM_SCADA_KERNEL_gather_group_staged_launch";
-  WM_NVTX_RANGE_PUSH(gather_kernel_nvtx_range);
-#endif
 #ifdef WHOLEGRAPH_SCADA_NVRTC
   launch_nvrtc_kernel(kernel_fn,
                       nvrtc_fn,
@@ -2615,12 +2607,6 @@ void scada_cooperative_scatter_temp_func(
     events = &get_scada_timing_events();
     WM_CUDA_CHECK(cudaEventRecord(events->start, stream));
   }
-#endif
-#ifdef WHOLEGRAPH_ENABLE_NVTX
-  const char* scatter_kernel_nvtx_range =
-    use_direct_vec_copy ? "WM_SCADA_KERNEL_scatter_group_direct_launch"
-                        : "WM_SCADA_KERNEL_scatter_group_staged_launch";
-  WM_NVTX_RANGE_PUSH(scatter_kernel_nvtx_range);
 #endif
 #ifdef WHOLEGRAPH_SCADA_NVRTC
   launch_nvrtc_kernel(kernel_fn,
