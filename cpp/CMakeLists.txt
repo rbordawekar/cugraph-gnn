@@ -221,6 +221,7 @@ add_library(wholegraph::wholegraph ALIAS wholegraph)
 target_sources(wholegraph PRIVATE ${WHOLEGRAPH_SOURCES})
 
 if(BUILD_WITH_SCADA)
+	target_include_directories(wholegraph PRIVATE "${SCADA_ISOLATED_INCLUDE_DIR}")
 	if(WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
 		target_compile_definitions(wholegraph PRIVATE WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY)
 	endif()
