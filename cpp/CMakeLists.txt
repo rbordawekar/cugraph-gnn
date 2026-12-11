@@ -49,6 +49,7 @@ option(BUILD_BENCHMARKS "Configure CMake to build benchmark" ON)
 option(USE_NCCL_RUNTIME_WHEEL "Use the NCCL wheel at runtime instead of the system library" OFF)
 
 option(BUILD_WITH_SCADA "Enable SCADA integration" OFF)
+option(BUILD_WITH_SCADA_WITH_LIB "Enable SCADA integration with pre-installed lib" OFF)
 # Defaults to the environment variable, which also reaches the Python package builds.
 option(
   WHOLEGRAPH_SCADA_NVRTC
@@ -144,40 +145,70 @@ endif()
 # Check for system-installed SCADA packages first (from dpkg), then GitLab
 # Priority: 1) System packages (dpkg)  2) GitLab fetch via CPM
 
-if (BUILD_WITH_SCADA)
-       
-    find_package(scada-swap-client QUIET CONFIG
-        HINTS /usr/lib/cmake/scada-swap-client)
-    find_package(scada-swap-common QUIET CONFIG
-        HINTS /usr/lib/cmake/scada-swap-common)
-       
-    if(scada-swap-client_FOUND AND scada-swap-common_FOUND)
-	    message(STATUS "Found system-installed scada-swap-client package (version ${scada-swap-client_VERSION})")
-	    message(STATUS "Found system-installed scada-swap-common package (version ${scada-swap-common_VERSION})")
-	    set(SCADA_SWAP_TARGET SCADA::swap-client)
+if(BUILD_WITH_SCADA)
 
-	    # The Debian SCADA packages set INTERFACE_INCLUDE_DIRECTORIES to /usr/include.
-	    # This pulls the entire /usr/include tree onto the compiler search path, which
-	    # causes /usr/include/math.h (C version) to interfere with CCCL's #include_next
-	    # chain for <math.h> (CCCL needs the C++ compatibility wrapper, not the raw C header).
-	    #
-	    # Fix: Create an isolated include directory with symlinks to only the SCADA
-	    # header subdirs (scada/, gdakis/, psa/), then override the SCADA targets'
-	    # include directories to point there instead of /usr/include.
-	    set(SCADA_ISOLATED_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_scada_includes")
-	    file(MAKE_DIRECTORY "${SCADA_ISOLATED_INCLUDE_DIR}")
-	    file(CREATE_LINK "/usr/include/scada" "${SCADA_ISOLATED_INCLUDE_DIR}/scada" SYMBOLIC COPY_ON_ERROR)
-	    file(CREATE_LINK "/usr/include/gdakis" "${SCADA_ISOLATED_INCLUDE_DIR}/gdakis" SYMBOLIC COPY_ON_ERROR)
-	    file(CREATE_LINK "/usr/include/psa" "${SCADA_ISOLATED_INCLUDE_DIR}/psa" SYMBOLIC COPY_ON_ERROR)
+    message(STATUS "Fetching SCADA system headers from the public Github repository")
+    # Conda compiler sysroots do not necessarily search the host's Linux UAPI
+    # headers. SCADA needs linux/udmabuf.h both for its configure-time check and
+    # while compiling, but adding all of /usr/include breaks CCCL's include_next
+    # handling for standard C/C++ headers. Copy only the required header into an
+    # isolated build-tree include directory instead.
+    find_path(SCADA_UDMABUF_INCLUDE_DIR
+        NAMES linux/udmabuf.h
+        PATHS /usr/include
+        NO_DEFAULT_PATH
+        NO_CMAKE_FIND_ROOT_PATH)
+    if(NOT SCADA_UDMABUF_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "SCADA requires linux/udmabuf.h; install the Linux UAPI headers for this host")
+    endif()
+    set(SCADA_LINUX_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_scada_linux_include")
+    file(MAKE_DIRECTORY "${SCADA_LINUX_INCLUDE_DIR}/linux")
+    file(COPY_FILE
+        "${SCADA_UDMABUF_INCLUDE_DIR}/linux/udmabuf.h"
+        "${SCADA_LINUX_INCLUDE_DIR}/linux/udmabuf.h"
+        ONLY_IF_DIFFERENT)
+    include_directories(BEFORE SYSTEM "${SCADA_LINUX_INCLUDE_DIR}")
+    set(CMAKE_REQUIRED_INCLUDES "${SCADA_LINUX_INCLUDE_DIR}")
+    unset(UDMABUF_HEADER CACHE)
+          
+    # When building in conda, psa-result's find_path(CCCL_INCLUDE_DIR) only looks in
+    # /usr/local/cuda and /usr. Set CCCL_INCLUDE_DIR so the patched psa-result skips find_path.
+    if(DEFINED ENV{CONDA_PREFIX})
+        set(_cccl_candidate "$ENV{CONDA_PREFIX}/include/rapids")
+        if(EXISTS "${_cccl_candidate}/cuda/std/version")
+            set(CCCL_INCLUDE_DIR "${_cccl_candidate}" CACHE PATH "CCCL include directory (e.g. conda rapids)")
+            message(STATUS "Using CCCL from conda: ${CCCL_INCLUDE_DIR}")
+        endif()
+        unset(_cccl_candidate)
+    endif()
 
-	    set_target_properties(SCADA::common PROPERTIES
-		INTERFACE_INCLUDE_DIRECTORIES "${SCADA_ISOLATED_INCLUDE_DIR}")
-	    set_target_properties(SCADA::swap-client PROPERTIES
-		INTERFACE_INCLUDE_DIRECTORIES "${SCADA_ISOLATED_INCLUDE_DIR}")
-	    message(STATUS "SCADA includes isolated at: ${SCADA_ISOLATED_INCLUDE_DIR}")
-	    set(WHOLEGRAPH_SCADA_NVRTC_SCADA_INCLUDE_DIR "${SCADA_ISOLATED_INCLUDE_DIR}")
-     endif()
+    find_package(scada-swap 0.6.0 CONFIG QUIET)
+    if(NOT TARGET SCADA::swap)
+      CPMAddPackage(
+       NAME scada-client
+       GIT_REPOSITORY https://github.com/NVIDIA/scada-client.git
+       GIT_TAG v0.6.1
+       OPTIONS "SCADA_CLIENT_BUILD_TESTS OFF"
+    )           
+    endif()
+
+    if(NOT TARGET SCADA::swap)
+      message(FATAL_ERROR "SCADA 0.6.1 client did not provide SCADA::swap")
+    endif()
+    set(SCADA_SWAP_TARGET SCADA::swap)
+             
+    set(SCADA_ISOLATED_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_scada_includes")
+    file(MAKE_DIRECTORY "${SCADA_ISOLATED_INCLUDE_DIR}")
+    file(CREATE_LINK "/usr/include/scada" "${SCADA_ISOLATED_INCLUDE_DIR}/scada" SYMBOLIC COPY_ON_ERROR)
+    file(CREATE_LINK "/usr/include/gdakis" "${SCADA_ISOLATED_INCLUDE_DIR}/gdakis" SYMBOLIC COPY_ON_ERROR)
+    file(CREATE_LINK "/usr/include/psa" "${SCADA_ISOLATED_INCLUDE_DIR}/psa" SYMBOLIC COPY_ON_ERROR)
+             
+    message(STATUS "SCADA includes isolated at: ${SCADA_ISOLATED_INCLUDE_DIR}")
+    set(WHOLEGRAPH_SCADA_NVRTC_SCADA_INCLUDE_DIR "${SCADA_ISOLATED_INCLUDE_DIR}")
+
 endif()
+
 
 # ##################################################################################################
 # SCADA Package installation END
@@ -263,13 +294,16 @@ target_include_directories(
 # ##################################################################################################
 # * link libraries -------------------------------------------------------------
 
-if(BUILD_WIH_SCADA)
+if(BUILD_WITH_SCADA)
 target_link_libraries(
   wholegraph
   PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
-  PRIVATE NCCL::NCCL ${SCADA_SWAP_TARGET}
+  PRIVATE ${SCADA_SWAP_TARGET}
   PRIVATE NCCL::NCCL rmm::rmm
 )
+
+target_link_libraries(wholegraph PRIVATE /usr/lib/libscada-core.a)
+
 else()
 target_link_libraries(
   wholegraph
