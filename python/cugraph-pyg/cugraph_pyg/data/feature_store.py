@@ -69,7 +69,7 @@ class FeatureStore(
         self.__wg_location = location
 
         self.__gpu_process_id = (
-            torch.distributed.get_node_local_rank() if gpu_process_id == -1 else gpu_process_id
+            torch.cuda.current_device() if gpu_process_id == -1 else gpu_process_id
         )
 
         if backend is not None:
@@ -83,7 +83,7 @@ class FeatureStore(
 
     def __make_wg_tensor(self, tensor, ix=None):
         world_size = torch.distributed.get_world_size()
-        rank = torch.distributed.get_node_local_rank()
+        rank = torch.distributed.get_rank()
         d = torch.tensor(tensor.dim(), device="cuda", dtype=torch.int64)
 
         global_d = torch.empty((world_size,), device="cuda", dtype=torch.int64)
