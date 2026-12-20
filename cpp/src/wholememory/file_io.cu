@@ -15,6 +15,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
+#include <thrust/scatter.h>
+
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -94,6 +98,16 @@ static size_t get_handle_partial_size(size_t handle_size,
   return partial_size;
 }
 
+struct StridedFileEntryOffset {
+  size_t entry_elements;
+  size_t stride_elements;
+
+  __host__ __device__ size_t operator()(size_t packed_index) const
+  {
+    return (packed_index / entry_elements) * stride_elements + packed_index % entry_elements;
+  }
+};
+
 /*!
  * Read from file list to local span of WholeMemory. File list are binary files, which are
  * considered to be concatenated together. All ranks in WholeMemory will read the files in parallel
@@ -141,6 +155,8 @@ void read_file_list_to_local_span(wholememory_handle_t wholememory_handle,
   }
   std::vector<DataT> file_read_buffer(buffer_size / sizeof(DataT));
   thrust::device_vector<DataT> device_buffer(buffer_size / sizeof(DataT));
+  size_t const entry_elements = entry_size / sizeof(DataT);
+  size_t const stride_elements = memory_entry_stride / sizeof(DataT);
 
   size_t local_entry_memory_start_index = local_offset / memory_entry_stride;
   size_t local_entry_file_start_index =
@@ -201,12 +217,23 @@ void read_file_list_to_local_span(wholememory_handle_t wholememory_handle,
             ret,
             strerror(errno));
         }
-        size_t copy_ele_num = entry_size * read_entry_count / sizeof(DataT);
-        thrust::copy(file_read_buffer.begin(), file_read_buffer.begin() + copy_ele_num,
-                     device_buffer.begin());
-        //WARNING: here we assume the memory_entry_stride is the same as the entry_size
-        thrust::copy(thrust::device, device_buffer.begin(), device_buffer.begin() + copy_ele_num,
-                     scada::thrust::begin(*local_span) + local_write_ptr_off / sizeof(DataT));
+        size_t const elements_to_copy = read_entry_count * entry_elements;
+        thrust::copy_n(file_read_buffer.begin(), elements_to_copy, device_buffer.begin());
+        auto destination = scada::thrust::begin(*local_span);
+        destination += local_write_ptr_off / sizeof(DataT);
+        if (entry_elements == stride_elements) {
+          thrust::copy_n(thrust::device, device_buffer.begin(), elements_to_copy, destination);
+        } else {
+          // The file packs rows together. Leave the space between destination rows untouched.
+          auto offsets = thrust::make_transform_iterator(
+            thrust::make_counting_iterator(size_t{0}),
+            StridedFileEntryOffset{entry_elements, stride_elements});
+          thrust::scatter(thrust::device,
+                          device_buffer.begin(),
+                          device_buffer.begin() + elements_to_copy,
+                          offsets,
+                          destination);
+        }
         local_write_ptr_off += read_entry_count * memory_entry_stride;
 
         left_entry_count -= read_entry_count;
@@ -327,8 +354,8 @@ __global__ void kern_write_to_portal(DataT* device_ptr, size_t device_ele_num,Po
      buffer_entry_count = suggested_buffer_size / entry_size;
      buffer_size        = buffer_entry_count * entry_size;
    }
-   std::vector<float> file_read_buffer((buffer_size / sizeof(float))+1);
-   thrust::device_vector<float> device_buffer((buffer_size / sizeof(float))+1);
+   std::vector<float> file_read_buffer(buffer_size / sizeof(float));
+   thrust::device_vector<float> device_buffer(buffer_size / sizeof(float));
  
    size_t local_entry_memory_start_index = local_offset / memory_entry_stride;
    size_t local_entry_file_start_index =
@@ -449,8 +476,8 @@ wholememory_error_code_t load_file_to_scada_span(wholememory_handle_t wholememor
                                                  int file_count,
                                                  int round_robin_size) noexcept
 {
-  /* Commented out "memory_offset < 0" to fix warning:pointless comparison of unsigned integer with zero */
-  if (entry_size <= 0 || memory_offset + entry_size > memory_entry_stride) {
+  if (entry_size == 0 || entry_size > memory_entry_stride ||
+      memory_offset > memory_entry_stride - entry_size) {
     WHOLEMEMORY_ERROR("Invalid input, entry_size=%ld, memory_entry_stride=%ld, memory_offset=%ld",
                       entry_size,
                       memory_entry_stride,
@@ -460,6 +487,21 @@ wholememory_error_code_t load_file_to_scada_span(wholememory_handle_t wholememor
   size_t wm_data_granularity = wholememory_get_data_granularity(wholememory_handle);
   
   scada_dtype_t scada_dtype = wholememory_get_scada_value_dtype(wholememory_handle);
+  auto const store_dtype = wholememory_get_scada_store_dtype(wholememory_handle);
+  if (scada_dtype == SCADA_DT_UNKNOWN) {
+    size_t const element_size = wholememory_dtype_get_element_size(store_dtype);
+    if (element_size == 0 || entry_size % element_size != 0 ||
+        memory_entry_stride % element_size != 0 || memory_offset % element_size != 0) {
+      WHOLEMEMORY_ERROR(
+        "SCADA span loads require element-aligned entries, strides, and offsets. "
+        "entry_size=%zu, memory_entry_stride=%zu, memory_offset=%zu, element_size=%zu",
+        entry_size,
+        memory_entry_stride,
+        memory_offset,
+        element_size);
+      return WHOLEMEMORY_INVALID_INPUT;
+    }
+  }
 
   if (wm_data_granularity % memory_entry_stride != 0) {
     WHOLEMEMORY_ERROR("Invalid input, memory_entry_stride=%ld, but wm_data_granularity=%ld",
@@ -579,7 +621,7 @@ wholememory_error_code_t load_file_to_scada_span(wholememory_handle_t wholememor
 
       switch (scada_dtype) {
         case SCADA_DT_UNKNOWN: {
-          switch (wholememory_get_scada_store_dtype(wholememory_handle)) {
+          switch (store_dtype) {
             case WHOLEMEMORY_DT_INT: {
               read_file_list_fn = read_file_list_to_local_span<int>;
               break;
