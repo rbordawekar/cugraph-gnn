@@ -145,6 +145,7 @@ endif()
 
 if(BUILD_WITH_SCADA)
 
+    include(${rapids-cmake-dir}/cpm/cccl.cmake)
     rapids_cpm_cccl()
 
     find_package(scada-swap 0.6.1 CONFIG QUIET)
