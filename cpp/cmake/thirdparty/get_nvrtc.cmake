@@ -105,7 +105,7 @@ endforeach()
 			wholegraph PRIVATE src/scada_nvrtc/scada_nvrtc.cpp
 			"${wholegraph_nvrtc_embed_SOURCE_DIR}/wholegraph_nvrtc_embed.s"
       )
-o
+
 add_dependencies(wholegraph wholegraph_nvrtc_embed)
 	target_include_directories(wholegraph PRIVATE "${wholegraph_nvrtc_embed_INCLUDE_DIRS}")
 	target_link_libraries(wholegraph PRIVATE rtcx::rtcx $<BUILD_LOCAL_INTERFACE:xxhash>)
