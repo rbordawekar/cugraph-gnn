@@ -241,7 +241,7 @@ target_include_directories(
 target_link_libraries(
   wholegraph
   PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
-  PRIVATE $<$<BOOL:${BUILD_WITH_SCADA}>:SCADA::swap>>
+  PRIVATE $<$<BOOL:${BUILD_WITH_SCADA}>:SCADA::swap>
   PRIVATE NCCL::NCCL rmm::rmm
 ) 
 
