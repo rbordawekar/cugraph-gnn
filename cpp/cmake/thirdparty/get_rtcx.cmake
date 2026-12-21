@@ -15,6 +15,7 @@ function(find_and_configure_rtcx)
     set(_rtcx_export_args BUILD_EXPORT_SET wholegraph-exports INSTALL_EXPORT_SET wholegraph-exports)
   endif()
 
+  include(${rapids-cmake-dir}/cpm/rtcx.cmake)
   rapids_cpm_rtcx()
 
   # A librtcx built from source does not include its embedding functions automatically.
