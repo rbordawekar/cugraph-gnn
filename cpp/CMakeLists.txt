@@ -56,7 +56,6 @@ option(
   "Compile the SCADA kernels at run time with NVRTC instead of ahead of time"
   "$ENV{WHOLEGRAPH_SCADA_NVRTC}"
 )
-option(WHOLEGRAPH_SCADA_BUILD_NVRTC_TEST "Build the standalone test of the NVRTC SCADA kernels" OFF)
 option(WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY
        "Enable SCADA init/ingest logs and sampled SCADA gather/scatter perf metrics" OFF
 )
@@ -168,7 +167,7 @@ if(BUILD_WITH_SCADA)
     if(WHOLEGRAPH_SCADA_NVRTC)
       include(./cmake/scada_nvrtc_headers.cmake)
       wholegraph_prepare_scada_nvrtc_headers(
-        ${SCADA_SWAP_TARGET} WHOLEGRAPH_SCADA_NVRTC_SCADA_INCLUDE_DIR
+        SCADA::swap WHOLEGRAPH_SCADA_NVRTC_SCADA_INCLUDE_DIR
       )
     endif()
 
@@ -177,6 +176,7 @@ endif()
 file(
   GLOB
   WHOLEGRAPH_SOURCES
+  CONFIGURE DEPENDS
   "src/*.cpp"
   "src/wholememory/*.cpp"
   "src/wholememory_ops/*.cpp"
@@ -192,6 +192,7 @@ if(BUILD_WITH_SCADA)
 file(
   GLOB
   WHOLEGRAPH_SOURCES
+  CONFIGURE DEPENDS
   "src/*.cu"
   "src/wholememory/*.cu"
 )
@@ -241,7 +242,7 @@ target_include_directories(
 target_link_libraries(
   wholegraph
   PUBLIC CUDA::cuda_driver CUDA::cudart_static raft::raft
-  PRIVATE $<$<BOOL:${BUILD_WITH_SCADA}>:SCADA::swap>>
+  PRIVATE $<$<TARGET_NAME_IF_EXISTS:BUILD_WITH_SCADA>:SCADA::swap>>
   PRIVATE NCCL::NCCL rmm::rmm
 ) 
 
