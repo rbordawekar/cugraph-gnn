@@ -15,6 +15,11 @@ torch = import_optional("torch")
 wgth = import_optional("pylibwholegraph.torch")
 pylibwholegraph = import_optional("pylibwholegraph")
 
+# Bound the feature payload in each native scatter buffer and the number of
+# indices passed to the native sort, even for narrow rows.
+_NVME_SCATTER_BATCH_BYTES = 16 * 1024 * 1024
+_NVME_SCATTER_BATCH_ROWS = 64 * 1024
+
 
 class DistTensor:
     """
@@ -201,17 +206,47 @@ class DistTensor:
             _tensor = self._tensor
         comm = _tensor.get_comm()
         if self.device == "nvme":
-            # SCADA storage has no local tensor view. All ranks scatter,
-            # including those with an empty partition.
             start = _tensor.wmb_tensor.get_local_entry_start()
-            stop = start + _tensor.wmb_tensor.get_local_entry_count()
-            indices = torch.arange(start, stop, dtype=torch.int64, device="cuda")
-            values = tensor[start:stop].to(dtype=_tensor.dtype).contiguous()
-            if values.is_cuda:
-                values = values.to(indices.device)
-            elif not values.is_pinned():
-                values = values.pin_memory()
-            _tensor.scatter(values, indices)
+            local_rows = _tensor.wmb_tensor.get_local_entry_count()
+            stop = start + local_rows
+            shape, dtype = _tensor.shape, _tensor.dtype
+            row_width = shape[1] if len(shape) == 2 else 1
+            element_size = torch.empty((), dtype=dtype, device="cpu").element_size()
+            row_bytes = row_width * element_size
+            batch_rows = min(
+                _NVME_SCATTER_BATCH_ROWS,
+                max(1, _NVME_SCATTER_BATCH_BYTES // max(1, row_bytes)),
+            )
+
+            max_local_rows = local_rows
+            if comm.get_size() > 1:
+                # The WholeMemory global communicator and PyTorch's default
+                # process group contain the same ranks.
+                max_rows = torch.tensor(local_rows, dtype=torch.int64, device="cuda")
+                torch.distributed.all_reduce(
+                    max_rows, op=torch.distributed.ReduceOp.MAX
+                )
+                max_local_rows = max_rows.item()
+
+            for offset in range(0, max_local_rows, batch_rows):
+                batch_start = min(start + offset, stop)
+                batch_stop = min(batch_start + batch_rows, stop)
+                indices = torch.arange(
+                    batch_start, batch_stop, dtype=torch.int64, device="cuda"
+                )
+                if batch_start == batch_stop:
+                    values = torch.empty((0, *shape[1:]), dtype=dtype, device=indices.device)
+                else:
+                    values = tensor[batch_start:batch_stop].to(dtype=dtype).contiguous()
+                    if values.is_cuda:
+                        values = values.to(indices.device)
+                    elif not values.is_pinned():
+                        values = values.pin_memory()
+                _tensor.scatter(values, indices)
+                # SCADA scatter synchronizes its stream before returning.
+                # Release this batch before preparing the next one.
+                del values, indices
+
             synchronize_stream_and_barrier(comm)
         else:
             copy_host_global_tensor_to_local(_tensor, tensor, comm)
