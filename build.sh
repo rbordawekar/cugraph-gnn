@@ -179,7 +179,7 @@ if hasArg tests; then
 else
     BUILD_TESTS=OFF
 fi
-if hasArg benchmarks; then
+if hasArg benchmarks || hasArg all; then
     BUILD_BENCHMARKS=ON
 else
     BUILD_BENCHMARKS=OFF
@@ -230,7 +230,7 @@ fi
 
 ################################################################################
 # Build and install the libwholegraph library
-if hasArg libwholegraph || buildDefault || hasArg all ; then
+if hasArg libwholegraph || hasArg benchmarks || buildDefault || hasArg all; then
 
     # set values based on flags
     if (( BUILD_ALL_GPU_ARCH == 0 )); then
@@ -248,6 +248,7 @@ if hasArg libwholegraph || buildDefault || hasArg all ; then
           -DCMAKE_PREFIX_PATH=${INSTALL_PREFIX} \
           -DCMAKE_MESSAGE_LOG_LEVEL=VERBOSE \
           -DBUILD_TESTS=${BUILD_TESTS} \
+          -DBUILD_BENCHMARKS=${BUILD_BENCHMARKS} \
           -DBUILD_WITH_NVSHMEM=${BUILD_WITH_NVSHMEM}\
           -DBUILD_WITH_SCADA=${BUILD_WITH_SCADA} \
           -DWHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY=${WHOLEGRAPH_ENABLE_SCADA_OBSERVABILITY}\

@@ -176,7 +176,7 @@ endif()
 file(
   GLOB
   WHOLEGRAPH_SOURCES
-  CONFIGURE DEPENDS
+  CONFIGURE_DEPENDS
   "src/*.cpp"
   "src/wholememory/*.cpp"
   "src/wholememory_ops/*.cpp"
@@ -189,13 +189,14 @@ file(
 )
 
 if(BUILD_WITH_SCADA)
-file(
-  GLOB
-  WHOLEGRAPH_SOURCES
-  CONFIGURE DEPENDS
-  "src/*.cu"
-  "src/wholememory/*.cu"
-)
+  file(
+    GLOB
+    WHOLEGRAPH_SCADA_SOURCES
+    CONFIGURE_DEPENDS
+    "src/*.cu"
+    "src/wholememory/*.cu"
+  )
+  list(APPEND WHOLEGRAPH_SOURCES ${WHOLEGRAPH_SCADA_SOURCES})
 endif()
 
 add_library(wholegraph)
