@@ -724,6 +724,7 @@ def create_wholememory_tensor_from_filelist(
     """
     filelist = _normalize_filelist(filelist)
     file_format = _resolve_file_format(filelist, file_format)
+    _validate_file_loading_location(file_format, memory_location)
     sizes = list(
         _resolve_filelist_shape(
             filelist,

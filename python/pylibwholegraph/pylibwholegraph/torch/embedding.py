@@ -21,6 +21,7 @@ from .tensor import (
     _normalize_filelist,
     _resolve_file_format,
     _resolve_filelist_shape,
+    _validate_file_loading_location,
 )
 from .wholegraph_env import wrap_torch_tensor, get_wholegraph_env_fns, get_stream
 
@@ -520,6 +521,8 @@ def create_embedding_from_filelist(
     expected_entry_count: Union[int, None] = None,
     expected_shape: Union[List[int], tuple, None] = None,
     fail_on_dtype_mismatch: bool = False,
+    cooperative: bool = False,
+    gpu_process_id: int = -1,
 ):
     r"""
     Create embedding from file list
@@ -544,10 +547,13 @@ def create_embedding_from_filelist(
     :param expected_shape: optional expected 2-D embedding shape.
     :param fail_on_dtype_mismatch: raise an error instead of warning and
       converting when Parquet column dtypes differ from ``dtype``.
+    :param cooperative: whether to use cooperative SCADA access
+    :param gpu_process_id: local device index used to select the SCADA endpoint
     :return:
     """
     filelist = _normalize_filelist(filelist)
     file_format = _resolve_file_format(filelist, file_format)
+    _validate_file_loading_location(file_format, memory_location)
     resolved_shape = _resolve_filelist_shape(
         filelist,
         file_format,
@@ -591,6 +597,8 @@ def create_embedding_from_filelist(
         embedding_entry_partition=embedding_entry_partition,
         gather_sms=gather_sms,
         round_robin_size=round_robin_size,
+        cooperative=cooperative,
+        gpu_process_id=gpu_process_id,
     )
     wm_embedding.get_embedding_tensor().from_filelist(
         filelist, round_robin_size, file_format=file_format

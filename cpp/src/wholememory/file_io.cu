@@ -20,6 +20,7 @@
 #include <thrust/scatter.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -287,22 +288,40 @@ void read_file_list_to_local_span(wholememory_handle_t wholememory_handle,
 
 #ifdef WITH_SCADA_SUPPORT
 
-template<typename SCADADataT, typename PortalT, typename DataT>
-__global__ void kern_write_to_portal(DataT* device_ptr, size_t device_ele_num,PortalT portal, unsigned slab_id, size_t local_write_ptr_off, size_t copy_ele_num) {
-    uint64_t tid = threadIdx.x + blockIdx.x * blockDim.x;
-    uint64_t num_dataT_per_block = sizeof(SCADADataT) / sizeof(DataT);
-    if (tid < copy_ele_num) {
-        SCADADataT write_value = {0};
-        uint64_t device_start_index = tid * num_dataT_per_block;
-        uint64_t device_end_index = min(device_start_index + num_dataT_per_block, device_ele_num);
+template <typename SCADADataT, typename PortalT>
+__global__ void kern_write_to_portal(const uint8_t* packed_rows,
+                                     size_t entry_size,
+                                     size_t row_stride,
+                                     size_t column_offset,
+                                     size_t first_row,
+                                     size_t row_count,
+                                     PortalT portal,
+                                     unsigned slab_id)
+{
+  size_t const rows_per_record = sizeof(SCADADataT) / row_stride;
+  size_t const record = first_row / rows_per_record +
+                        static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  size_t const record_start = record * rows_per_record;
+  size_t const batch_end = first_row + row_count;
+  if (record_start >= batch_end) return;
 
-        uint64_t c = 0;
-        DataT* write_float_ptr = (DataT*)(write_value.vals_);
-        for (uint64_t i = device_start_index; i < device_end_index; i++) {
-            write_float_ptr[c++] = device_ptr[i];
-        }
-        auto val = portal->put({tid + local_write_ptr_off / sizeof(SCADADataT), slab_id}, write_value).ok();
+  size_t const record_end = record_start + rows_per_record;
+  size_t const copy_start = max(record_start, first_row);
+  size_t const copy_end = min(record_end, batch_end);
+  SCADADataT value;
+  if (entry_size == row_stride && copy_start == record_start && copy_end == record_end) {
+    memcpy(value.vals_, packed_rows + (copy_start - first_row) * entry_size, sizeof(value));
+  } else {
+    // One thread owns the whole record, including when several file rows
+    // share it. Keep padding and rows written by earlier batches or files.
+    value = portal->get({record, slab_id}).ok();
+    for (size_t row = copy_start; row < copy_end; ++row) {
+      memcpy(value.vals_ + (row - record_start) * row_stride + column_offset,
+             packed_rows + (row - first_row) * entry_size,
+             entry_size);
     }
+  }
+  portal->put({record, slab_id}, value).ok();
 }
 
 /*!
@@ -333,9 +352,7 @@ __global__ void kern_write_to_portal(DataT* device_ptr, size_t device_ele_num,Po
                                    size_t suggested_buffer_size,
                                    int wm_rank)
  {
-   //using ScadaRefType = decltype(ReferScadaStoreType<DataT>());
    using ScadaRefType = ReferScadaStoreType<SCADADataT>;
-   using SpanT = typename ScadaRefType::SpanType;
    using PortalPtrT = typename ScadaRefType::PortalPtrType;
    void* local_ptr = nullptr; //will not be used
    size_t local_size, local_offset;
@@ -343,7 +360,6 @@ __global__ void kern_write_to_portal(DataT* device_ptr, size_t device_ele_num,Po
     (void**)(&local_ptr), &local_size, &local_offset, wholememory_handle) ==
       WHOLEMEMORY_SUCCESS);
 
-   SpanT *local_span = static_cast<SpanT *>(wholememory_get_local_span(wholememory_handle));
    PortalPtrT local_portal = static_cast<PortalPtrT>(wholememory_get_local_portal(wholememory_handle));
    unsigned slab_id = (wholememory_get_local_sid(wholememory_handle));
    size_t buffer_size;
@@ -354,8 +370,9 @@ __global__ void kern_write_to_portal(DataT* device_ptr, size_t device_ele_num,Po
      buffer_entry_count = suggested_buffer_size / entry_size;
      buffer_size        = buffer_entry_count * entry_size;
    }
-   std::vector<float> file_read_buffer(buffer_size / sizeof(float));
-   thrust::device_vector<float> device_buffer(buffer_size / sizeof(float));
+   std::vector<uint8_t> file_read_buffer(buffer_size);
+   thrust::device_vector<uint8_t> device_buffer(buffer_size);
+   size_t const rows_per_record = sizeof(SCADADataT) / memory_entry_stride;
  
    size_t local_entry_memory_start_index = local_offset / memory_entry_stride;
    size_t local_entry_file_start_index =
@@ -417,16 +434,25 @@ __global__ void kern_write_to_portal(DataT* device_ptr, size_t device_ele_num,Po
              ret,
              strerror(errno));
          }
-         size_t copy_ele_num = entry_size * read_entry_count / sizeof(float);
-         thrust::copy(file_read_buffer.begin(), file_read_buffer.begin() + copy_ele_num,
-                      device_buffer.begin());
-         // thrust::copy from host to device is synchronous, no need for extra sync
-        float* device_ptr = thrust::raw_pointer_cast(device_buffer.data());
-
-         size_t copy_ele_num_scada = entry_size * read_entry_count / sizeof(SCADADataT);
-         int num_blocks = (copy_ele_num_scada + 1024 - 1) / 1024;
-         kern_write_to_portal<SCADADataT><<<num_blocks, 1024>>>(device_ptr, copy_ele_num, local_portal, slab_id, local_write_ptr_off, copy_ele_num_scada);
-         cudaDeviceSynchronize();  // Required: ensures writes complete before next iteration
+         thrust::copy_n(
+           file_read_buffer.begin(), entry_size * read_entry_count, device_buffer.begin());
+         size_t const first_row = local_write_ptr_off / memory_entry_stride;
+         size_t const records_to_write =
+           (first_row % rows_per_record + read_entry_count - 1) / rows_per_record + 1;
+         constexpr int block_size = 128;
+         size_t const num_blocks = (records_to_write - 1) / block_size + 1;
+         kern_write_to_portal<SCADADataT><<<num_blocks, block_size>>>(
+           thrust::raw_pointer_cast(device_buffer.data()),
+           entry_size,
+           memory_entry_stride,
+           local_write_ptr_off % memory_entry_stride,
+           first_row,
+           read_entry_count,
+           local_portal,
+           slab_id);
+         WM_CUDA_CHECK(cudaGetLastError());
+         // The next batch can update another set of rows in the same record.
+         WM_CUDA_CHECK(cudaDeviceSynchronize());
          local_write_ptr_off += read_entry_count * memory_entry_stride;
  
          left_entry_count -= read_entry_count;

@@ -7,6 +7,7 @@ from cugraph_pyg.tensor.utils import (
     copy_host_global_tensor_to_local,
     create_wg_dist_tensor,
     create_wg_dist_tensor_from_files,
+    synchronize_stream_and_barrier,
 )
 from cugraph_pyg.utils.imports import import_optional
 
@@ -118,6 +119,8 @@ class DistTensor:
                     file_format,
                     last_dim_size=last_dim_size,
                     fail_on_dtype_mismatch=fail_on_dtype_mismatch,
+                    cooperative=cooperative,
+                    gpu_process_id=gpu_process_id,
                     *args,
                     **kwargs,
                 )
@@ -154,12 +157,12 @@ class DistTensor:
         self, src, device, partition_book, backend, *args, **kwargs
     ):
         """
-        Initialize DistTensor from a single source (tensor or file).
+        Initialize DistTensor from a PyTorch tensor.
 
         Parameters
         ----------
-        src : Union[torch.Tensor, str]
-            Source tensor or file path
+        src : torch.Tensor
+            Source tensor
         device : str
             Device to store the tensor on
         partition_book : Union[List[int], None]
@@ -177,17 +180,13 @@ class DistTensor:
                 *args,
                 **kwargs,
             )
-            self.__dtype = src.dtype
-            host_tensor = src
-            if (src.gpu_process_id != -1):
-                return
         else:
             raise ValueError(
                 "Unsupported source type. Please provide "
                 "a torch.Tensor, a file path, or a list of file paths."
             )
-	
-        self.load_from_global_tensor(host_tensor)
+
+        self.load_from_global_tensor(src)
 
     def load_from_global_tensor(self, tensor):
         # input pytorch host tensor (mmapped or in shared host memory),
@@ -200,7 +199,22 @@ class DistTensor:
             _tensor = self._tensor.get_embedding_tensor()
         else:
             _tensor = self._tensor
-        copy_host_global_tensor_to_local(_tensor, tensor, _tensor.get_comm())
+        comm = _tensor.get_comm()
+        if self.device == "nvme":
+            # SCADA storage has no local tensor view. All ranks scatter,
+            # including those with an empty partition.
+            start = _tensor.wmb_tensor.get_local_entry_start()
+            stop = start + _tensor.wmb_tensor.get_local_entry_count()
+            indices = torch.arange(start, stop, dtype=torch.int64, device="cuda")
+            values = tensor[start:stop].to(dtype=_tensor.dtype).contiguous()
+            if values.is_cuda:
+                values = values.to(indices.device)
+            elif not values.is_pinned():
+                values = values.pin_memory()
+            _tensor.scatter(values, indices)
+            synchronize_stream_and_barrier(comm)
+        else:
+            copy_host_global_tensor_to_local(_tensor, tensor, comm)
 
     def load_from_local_tensor(self, tensor):
         # input pytorch host tensor (mmapped or in shared host memory),
@@ -226,9 +240,12 @@ class DistTensor:
     def from_tensor(
         cls,
         tensor: "torch.Tensor",
-        device: Optional[Literal["cpu", "cuda"]] = "cpu",
+        device: Optional[Literal["cpu", "cuda", "nvme"]] = "cpu",
         partition_book: Union[List[int], None] = None,
         backend: Optional[str] = "nccl",
+        *,
+        cooperative: bool = False,
+        gpu_process_id: int = -1,
     ):
         """Create a WholeGraph-backed Distributed Tensor from a PyTorch tensor.
 
@@ -237,13 +254,17 @@ class DistTensor:
         tensor : torch.Tensor
             The PyTorch tensor to be copied to the WholeGraph tensor.
         device : str, optional
-            The desired location to store the embedding [ "cpu" | "cuda" ].
+            The desired location to store the tensor ["cpu" | "cuda" | "nvme"].
             Default is "cpu".
         partition_book : Union[List[int], None], optional
             Number of tensor entries assigned to each rank. Entries are
             partitioned equally when omitted.
         backend : str, optional
             The backend used for communication. Default is "nccl".
+        cooperative : bool, optional
+            Whether to use cooperative SCADA access.
+        gpu_process_id : int, optional
+            Local device index used to select the SCADA endpoint.
 
         Returns
         -------
@@ -251,14 +272,19 @@ class DistTensor:
             The WholeGraph-backed Distributed Tensor.
         """
         return cls(
-            src=tensor, device=device, partition_book=partition_book, backend=backend
+            src=tensor,
+            device=device,
+            partition_book=partition_book,
+            backend=backend,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
         )
 
     @classmethod
     def from_file(
         cls,
-        file_path: str,
-        device: Optional[Literal["cpu", "cuda"]] = "cpu",
+        file_path: Union[str, List[str]],
+        device: Optional[Literal["cpu", "cuda", "nvme"]] = "cpu",
         partition_book: Union[List[int], None] = None,
         backend: Optional[str] = "nccl",
         expected_shape: Optional[Union[list, tuple]] = None,
@@ -266,16 +292,18 @@ class DistTensor:
         file_format: Optional[Literal["auto", "binary", "parquet"]] = "auto",
         last_dim_size: Optional[int] = None,
         fail_on_dtype_mismatch: bool = False,
+        *,
+        cooperative: bool = False,
+        gpu_process_id: int = -1,
     ):
         """Create a WholeGraph-backed Distributed Tensor from a file.
 
         Parameters
         ----------
-        file_path : str
-            The file path to the tensor.
-            The file can contain raw binary or Parquet data.
+        file_path : str or list of str
+            Path or ordered list of paths to binary or Parquet files.
         device : str, optional
-            The desired location to store the embedding [ "cpu" | "cuda" ].
+            The desired location to store the tensor ["cpu" | "cuda" | "nvme"].
             Default is "cpu".
         partition_book : Union[List[int], None], optional
             Number of tensor entries assigned to each rank. Entries are
@@ -293,6 +321,10 @@ class DistTensor:
         fail_on_dtype_mismatch : bool, optional
             Raise an error instead of warning and converting when Parquet
             column dtypes differ from ``dtype``.
+        cooperative : bool, optional
+            Whether to use cooperative SCADA access.
+        gpu_process_id : int, optional
+            Local device index used to select the SCADA endpoint.
 
         Returns
         -------
@@ -309,6 +341,8 @@ class DistTensor:
             file_format=file_format,
             last_dim_size=last_dim_size,
             fail_on_dtype_mismatch=fail_on_dtype_mismatch,
+            cooperative=cooperative,
+            gpu_process_id=gpu_process_id,
         )
 
     def __setitem__(self, idx: "torch.Tensor", val: "torch.Tensor"):
